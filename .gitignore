@@ -1,0 +1,19 @@
+# Секрети і ключі
+.env
+.env.local
+
+# Віртуальне середовище Python
+venv/
+__pycache__/
+*.pyc
+
+# macOS системні
+.DS_Store
+
+# Тимчасові файли бота
+downloads/
+*.ogg
+*.mp3
+*.m4a
+*.wav
+*.pdf
