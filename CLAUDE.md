@@ -16,6 +16,7 @@ Stack: Python 3.12, python-telegram-bot, openai, anthropic, jira, reportlab.
 - `bot.py` — entry point, Telegram handlers, the whole conversation flow (buttons, modes, statuses, dates).
 - `brief_generator.py` — `transcribe_audio()` (Whisper) and `generate_brief()` (Claude), plus the three system prompts (`DESIGN_BRIEF_PROMPT`, `TASK_FOR_ME_PROMPT`, `DEV_TICKET_PROMPT`). The Claude model id lives here.
 - `jira_client.py` — Jira connection, epic lookup, date parsing from the `jira_meta` block, issue creation. Workspace-specific constants `STATUSES` and `START_DATE_FIELD` live here.
+- `notion_client.py` — Notion integration (via `requests`). Reads the target database schema, finds the title/status/date properties automatically, and creates a page. `is_configured()` gates the Notion button.
 - `pdf_maker.py` — Markdown → PDF (ReportLab).
 - `.env.example` — key template. Real values go in `.env` (git-ignored).
 
@@ -47,20 +48,28 @@ make them read docs. Walk these steps:
 
 ## Ask the user which task tracker to connect
 
-The bot ships with a Jira integration, but it's optional and swappable. Before you
-finish setup, ask the user a single clear question — which of these they want:
+Two trackers are built in — **Jira** and **Notion** — and both are optional. The bot shows
+a button for each tracker that's configured (so the user can have Jira, Notion, both, or
+none). Before you finish setup, ask the user a single clear question — which they want:
 
-- **Jira** — already built in. Help them fill the `JIRA_*` vars in `.env`, then tune
-  the workspace-specific bits in `jira_client.py` (see below).
-- **Another platform** (Trello, Asana, Linear, ClickUp, Notion, monday.com, …) — there's
-  no built-in integration, but you can build one. Mirror the shape of `jira_client.py`
-  (connect, list projects/boards, create an item, set status/dates) and wire it into
-  the same buttons in `bot.py`. Ask which platform, then implement it against that
-  platform's API.
-- **None** — skip it. The bot returns the document + PDF + transcript and stops there.
-  Leave the `JIRA_*` vars empty; the Jira buttons simply won't do anything.
+- **Jira** — built in. Help them fill the `JIRA_*` vars in `.env`, then tune the
+  workspace-specific bits in `jira_client.py` (see below).
+- **Notion** — built in. Help them set `NOTION_API_KEY` + `NOTION_DATABASE_ID` in `.env`.
+  Walk them through it: create an integration at notion.so/my-integrations, **share the
+  target database with that integration** (database ••• menu → Connections), and take the
+  database id from its URL. No code changes needed — `notion_client.py` reads the database
+  schema and adapts (title auto-detected; Status/Select and Date properties used if present).
+  If page creation fails, it's almost always because the database wasn't shared with the
+  integration — check that first.
+- **Another platform** (Trello, Asana, Linear, ClickUp, monday.com, …) — no built-in
+  integration, but you can build one. Mirror the shape of `jira_client.py` / `notion_client.py`
+  (connect, create an item, set status/dates), add `is_configured()`, and wire it into the
+  tracker buttons in `bot.py` (`handle_mode_choice` builds them; add a `*_start` handler and
+  a branch in `create_task`). Ask which platform, then implement it against that platform's API.
+- **None** — skip it. The bot returns the document + PDF + transcript. Leave the tracker
+  vars empty; the buttons simply won't appear.
 
-Don't assume Jira — ask, then act on the answer.
+Don't assume a tracker — ask, then act on the answer.
 
 ### If they keep Jira
 

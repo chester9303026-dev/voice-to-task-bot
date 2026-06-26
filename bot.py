@@ -23,6 +23,7 @@ load_dotenv()
 from brief_generator import process_voice_message
 from pdf_maker import markdown_to_pdf
 import jira_client
+import notion_client
 
 logging.basicConfig(
     format="%(asctime)s — %(name)s — %(levelname)s — %(message)s",
@@ -69,7 +70,8 @@ MODE_FILENAMES = {
     "dev_ticket":   "task_dev",
 }
 
-JIRA_ENABLED_MODES = {"task_for_me", "dev_ticket"}
+# Режимы, для которых предлагаем создать задачу в трекере (Jira / Notion)
+TRACKER_MODES = {"task_for_me", "dev_ticket"}
 
 
 # ============================================================
@@ -199,16 +201,20 @@ async def handle_mode_choice(update: Update, context: ContextTypes.DEFAULT_TYPE)
             caption="📝 Полная расшифровка",
         )
 
-        if mode in JIRA_ENABLED_MODES:
-            keyboard = [[
-                InlineKeyboardButton("📌 Создать в Jira", callback_data="jira:start"),
-                InlineKeyboardButton("❌ Не надо", callback_data="jira:skip"),
-            ]]
-            await context.bot.send_message(
-                chat_id=query.message.chat_id,
-                text="Создать задачу в Jira?",
-                reply_markup=InlineKeyboardMarkup(keyboard),
-            )
+        if mode in TRACKER_MODES:
+            tracker_buttons = []
+            if jira_client.is_configured():
+                tracker_buttons.append(InlineKeyboardButton("📌 В Jira", callback_data="jira:start"))
+            if notion_client.is_configured():
+                tracker_buttons.append(InlineKeyboardButton("📝 В Notion", callback_data="notion:start"))
+
+            if tracker_buttons:
+                keyboard = [tracker_buttons, [InlineKeyboardButton("❌ Не надо", callback_data="jira:skip")]]
+                await context.bot.send_message(
+                    chat_id=query.message.chat_id,
+                    text="Создать задачу в трекере?",
+                    reply_markup=InlineKeyboardMarkup(keyboard),
+                )
 
     except Exception as e:
         logger.exception("Ошибка обработки аудио")
@@ -235,6 +241,7 @@ async def handle_jira_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("⚠️ Нет активной задачи.")
         return
 
+    state["tracker"] = "jira"
     await query.edit_message_text("🔍 Ищу клиента в расшифровке...")
 
     epics = get_epics()
@@ -344,15 +351,18 @@ async def handle_status_choice(update: Update, context: ContextTypes.DEFAULT_TYP
         await query.edit_message_text("⚠️ Нет активной задачи.")
         return
 
-    status_choice = query.data.split(":")[1]
+    status_choice = query.data.split(":", 1)[1]
     if status_choice == "cancel":
         await query.edit_message_text("Ок, отменил ❌")
         user_state.pop(user_id, None)
         return
 
     state["status"] = status_choice
+    await proceed_to_dates(query, state)
 
-    # Проверяем confidence дат
+
+async def proceed_to_dates(query, state):
+    """Общий шаг для Jira и Notion: проверяем даты из голосового и идём к их выбору."""
     meta = state["jira_meta"]
     confidence = meta.get("confidence", "low")
 
@@ -379,6 +389,72 @@ async def handle_status_choice(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 # ============================================================
+# NOTION: СТАРТ → СТАТУС
+# ============================================================
+
+async def handle_notion_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    user_id = query.from_user.id
+    state = user_state.get(user_id)
+    if not state:
+        await query.edit_message_text("⚠️ Нет активной задачи.")
+        return
+
+    state["tracker"] = "notion"
+    await query.edit_message_text("🔍 Читаю базу Notion...")
+
+    try:
+        statuses = notion_client.get_status_options()
+    except Exception as e:
+        logger.error(f"Не смог прочитать базу Notion: {e}")
+        await query.edit_message_text(
+            "⚠️ Не смог прочитать базу Notion.\n"
+            "Проверь NOTION_API_KEY / NOTION_DATABASE_ID и что база расшарена на интеграцию."
+        )
+        return
+
+    state["notion_statuses"] = statuses
+
+    if statuses:
+        buttons = [
+            [InlineKeyboardButton(name, callback_data=f"nstatus:{i}")]
+            for i, name in enumerate(statuses[:20])
+        ]
+        buttons.append([InlineKeyboardButton("⏭ Без статуса", callback_data="nstatus:none")])
+        await query.edit_message_text(
+            "В какой статус?",
+            reply_markup=InlineKeyboardMarkup(buttons),
+        )
+    else:
+        # В базе нет свойства статуса — сразу к датам
+        state["status"] = None
+        await proceed_to_dates(query, state)
+
+
+async def handle_notion_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    user_id = query.from_user.id
+    state = user_state.get(user_id)
+    if not state:
+        await query.edit_message_text("⚠️ Нет активной задачи.")
+        return
+
+    choice = query.data.split(":", 1)[1]
+    if choice == "none":
+        state["status"] = None
+    else:
+        statuses = state.get("notion_statuses", [])
+        idx = int(choice)
+        state["status"] = statuses[idx] if idx < len(statuses) else None
+
+    await proceed_to_dates(query, state)
+
+
+# ============================================================
 # ДАТЫ: ПОДТВЕРЖДЕНИЕ ИЛИ ВЫБОР
 # ============================================================
 
@@ -398,7 +474,7 @@ async def handle_dates_choice(update: Update, context: ContextTypes.DEFAULT_TYPE
         meta = state["jira_meta"]
         state["start_date"] = meta["start_date"]
         state["due_date"] = meta["due_date"]
-        await create_jira_task(query, state, user_id)
+        await create_task(query, state, user_id)
     elif choice == "manual":
         await show_start_date_options(query)
 
@@ -454,12 +530,54 @@ async def handle_due_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
     due_iso = query.data.split(":", 1)[1]
     state["due_date"] = due_iso
 
-    await create_jira_task(query, state, user_id)
+    await create_task(query, state, user_id)
 
 
 # ============================================================
 # ФИНАЛ: СОЗДАЁМ ЗАДАЧУ
 # ============================================================
+
+async def create_task(query, state, user_id):
+    """Диспетчер: создаём задачу в выбранном трекере."""
+    if state.get("tracker") == "notion":
+        await create_notion_task(query, state, user_id)
+    else:
+        await create_jira_task(query, state, user_id)
+
+
+async def create_notion_task(query, state, user_id):
+    await query.edit_message_text("⏳ Создаю страницу в Notion...")
+
+    try:
+        title, body = jira_client.extract_title_and_body(state["brief"])
+
+        result = notion_client.create_page(
+            title=title,
+            body=body,
+            status=state.get("status"),
+            start_date=state.get("start_date"),
+            due_date=state.get("due_date"),
+        )
+
+        status_line = f"Статус: {state['status']}\n" if state.get("status") else ""
+        await query.edit_message_text(
+            f"✅ Страница создана в Notion!\n\n"
+            f"*{title}*\n"
+            f"{status_line}"
+            f"Начало: {state['start_date']}\n"
+            f"Срок: {state['due_date']}\n\n"
+            f"🔗 {result['url']}",
+            parse_mode="Markdown",
+        )
+    except Exception as e:
+        logger.exception("Ошибка создания страницы в Notion")
+        await query.edit_message_text(
+            f"❌ Не смог создать страницу:\n`{str(e)[:400]}`",
+            parse_mode="Markdown",
+        )
+    finally:
+        user_state.pop(user_id, None)
+
 
 async def create_jira_task(query, state, user_id):
     await query.edit_message_text("⏳ Создаю задачу в Jira...")
@@ -538,6 +656,8 @@ def main():
     app.add_handler(CallbackQueryHandler(handle_mode_choice, pattern="^mode:"))
     app.add_handler(CallbackQueryHandler(handle_jira_start, pattern="^jira:start$"))
     app.add_handler(CallbackQueryHandler(handle_jira_skip, pattern="^jira:skip$"))
+    app.add_handler(CallbackQueryHandler(handle_notion_start, pattern="^notion:start$"))
+    app.add_handler(CallbackQueryHandler(handle_notion_status, pattern="^nstatus:"))
     app.add_handler(CallbackQueryHandler(handle_epic_choice, pattern="^epic:"))
     app.add_handler(CallbackQueryHandler(handle_status_choice, pattern="^status:"))
     app.add_handler(CallbackQueryHandler(handle_dates_choice, pattern="^dates:"))

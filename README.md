@@ -27,9 +27,9 @@ Voice message in Telegram
   - 📋 **Design task**
   - 🛠 **Developer ticket**
 - Returns the result as text, a PDF, and a `.txt` transcript
-- Optionally creates a Jira task: finds the client (epic) from the transcript, detects
-  urgency, fills in dates, sets a status
-- The tracker is optional and swappable — keep Jira, plug in another platform, or skip it
+- Optionally creates a task in **Jira** or **Notion**: picks status and dates, and (for Jira)
+  finds the client (epic) from the transcript and detects urgency
+- The tracker is optional — use Jira, Notion, both, or none (plus any other platform you add)
 
 ---
 
@@ -115,28 +115,33 @@ quick estimate.
 | `bot.py` | Telegram logic: buttons, flow, dialog |
 | `brief_generator.py` | Whisper (transcription) + Claude (generation) and the prompts |
 | `jira_client.py` | Jira: epics, dates, task creation |
+| `notion_client.py` | Notion: reads your database schema, creates pages |
 | `pdf_maker.py` | Markdown → PDF |
 | `.env.example` | Key template |
 | `Procfile`, `runtime.txt` | Deployment (Railway / Heroku) |
 
 ---
 
-## ⚙️ Connecting a task tracker
+## ⚙️ Task trackers
 
-The bot ships with **Jira**, but the integration is optional:
+Trackers are optional. After a task document is generated, the bot shows a button for each
+tracker you've configured — **Jira**, **Notion**, both, or none. Pick one and it walks you
+through status and dates, then creates the item.
 
-- **Keep Jira** — fill the `JIRA_*` vars in `.env`. Jira differs per workspace, so adjust
-  a couple of values in `jira_client.py`: `STATUSES` (your board's column names),
-  `START_DATE_FIELD` (the "Start date" custom-field id, default `customfield_10015`), and
-  `JIRA_DEFAULT_PROJECT` (your project key, set in `.env`).
-- **Another platform** (Trello, Asana, Linear, ClickUp, Notion, …) — `jira_client.py` is a
-  clean template (connect → list projects → create item → set status/dates). Claude Code
-  can build an equivalent module for your platform and wire it into the same buttons.
-- **None** — leave the `JIRA_*` vars empty. The bot still does voice → document → PDF; the
-  tracker buttons just stay inactive.
+- **Jira** — fill the `JIRA_*` vars in `.env`. Jira differs per workspace, so adjust a couple
+  of values in `jira_client.py`: `STATUSES` (your board's column names), `START_DATE_FIELD`
+  (the "Start date" custom-field id, default `customfield_10015`), and `JIRA_DEFAULT_PROJECT`
+  (your project key, set in `.env`).
+- **Notion** — set `NOTION_API_KEY` + `NOTION_DATABASE_ID` in `.env` (steps in `.env.example`).
+  No code changes needed: the bot reads your database schema, fills the title automatically,
+  and uses a Status/Select property and a Date property if your database has them.
+- **Another platform** (Trello, Asana, Linear, ClickUp, …) — `jira_client.py` / `notion_client.py`
+  are clean templates (connect → create item → set status/dates). Claude Code can build an
+  equivalent module and wire it into the same buttons.
+- **None** — leave the tracker vars empty. The bot still does voice → document → PDF.
 
-> Don't know your Jira status names or custom-field id? Ask Claude Code to find them via
-> the Jira REST API with your token.
+> Don't know your Jira status names / custom-field id, or how to share a Notion database with
+> your integration? Ask Claude Code — it'll walk you through it.
 
 ---
 

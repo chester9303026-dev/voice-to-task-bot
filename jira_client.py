@@ -32,6 +32,11 @@ STATUSES = {
 START_DATE_FIELD = "customfield_10015"
 
 
+def is_configured() -> bool:
+    """True, если в .env заданы URL, email и токен — значит можно работать с Jira."""
+    return bool(JIRA_URL and JIRA_EMAIL and JIRA_TOKEN)
+
+
 # ============================================================
 # ПОДКЛЮЧЕНИЕ
 # ============================================================
